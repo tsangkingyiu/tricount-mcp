@@ -290,11 +290,27 @@ def _allocation(uuid_: str, value: Decimal, currency: str, ratio: Decimal | None
     return alloc
 
 
+RATE_URL = "https://api.frankfurter.dev/v1/latest"
+
+
+def _market_rate(src: str, dst: str) -> Decimal:
+    """Tipo de cambio de mercado (BCE + bancos centrales). La API de Tricount no convierte sola:
+    hay que mandarle el `exchange_rate`."""
+    r = httpx.get(RATE_URL, params={"base": src, "symbols": dst}, timeout=15)
+    r.raise_for_status()
+    rate = r.json().get("rates", {}).get(dst)
+    if not rate:
+        raise ValueError(f"No hay tipo de cambio {src}->{dst}; indícalo con exchange_rate.")
+    return Decimal(str(rate)).quantize(Decimal("0.000001"))
+
+
 def _currency_args(t: Tricount, currency: str | None, exchange_rate: float | None) -> tuple[str, bool, Decimal | None]:
     cur = (currency or t.currency).strip().upper()
     foreign = cur != t.currency
     rate = Decimal(str(exchange_rate)) if exchange_rate is not None else None
-    if foreign and (rate is None or rate <= 0):
+    if foreign and rate is None:
+        rate = _market_rate(cur, t.currency)
+    if foreign and rate <= 0:
         raise ValueError(f"Indica exchange_rate (unidades de {t.currency} por 1 {cur}) para un monto en {cur}.")
     if not foreign and rate is not None and rate != 1:
         raise ValueError(f"exchange_rate solo aplica si currency difiere de la del tricount ({t.currency}).")
@@ -384,7 +400,7 @@ def create_expense(
         expense_date: fecha del gasto (YYYY-MM-DD); por defecto hoy.
         currency: código ISO de la moneda del gasto (p. ej. "USD"); por defecto, la del tricount.
         exchange_rate: unidades de la moneda del tricount por 1 unidad de `currency`
-            (obligatorio si `currency` difiere de la del tricount).
+            (si se omite, se usa el tipo de cambio de mercado del día).
         confirm: true para guardar de verdad.
     """
     if sum(x is not None for x in (split_among, exact_amounts, ratios)) > 1:
@@ -465,7 +481,7 @@ def create_income(
         income_date: fecha del ingreso (YYYY-MM-DD); por defecto hoy.
         currency: código ISO de la moneda del ingreso (p. ej. "USD"); por defecto, la del tricount.
         exchange_rate: cuántas unidades de la moneda del tricount equivale 1 unidad de `currency`
-            (obligatorio si `currency` difiere de la del tricount).
+            (si se omite, se usa el tipo de cambio de mercado del día).
         confirm: true para guardar de verdad.
     """
     t = client.get_tricount(_resolve(tricount), fresh=confirm)
